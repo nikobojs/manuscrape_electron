@@ -1,5 +1,8 @@
 // x, y, w, h
 let hideArea = false;
+// parked state (windows only): draw nothing so the always-shown overlay
+// window is fully transparent while it waits for the next screenshot
+let overlayIdle = false;
 let area = [0, 0, 0, 0];
 let dragging = false;
 let resultRect = null;
@@ -89,6 +92,9 @@ const sketch = (p) => {
 
   p.draw = () => {
     p.clear(255, 255, 255, 1);
+    if (overlayIdle) {
+      return;
+    }
     if (dragging) {
       drawArea(p, area);
     } else if (
@@ -167,8 +173,12 @@ window.initOverlay = () => {
 };
 
 // resets sketch state so the overlay is ready for the next screenshot
-// without requiring a renderer reload
-window.resetOverlay = () => {
+// without requiring a renderer reload. options.idle additionally parks the
+// sketch with a fully transparent canvas — used on windows, where the
+// overlay window is never hidden but parked click-through instead
+// (see cancelOverlay in app/controller.ts)
+window.resetOverlay = (options) => {
+  overlayIdle = !!(options && options.idle);
   area = [0, 0, 0, 0];
   dragging = false;
   resultRect = null;

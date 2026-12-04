@@ -116,7 +116,10 @@ export function createTrayWindow(): BrowserWindow {
 
 // Creates a hidden overlay window pre-loaded with markArea.html.
 // p5 is injected once on ready-to-show. The controller displays it in
-// openMarkAreaOverlay(); cancelOverlay() hides it and resets the sketch over IPC.
+// openMarkAreaOverlay(); cancelOverlay() hides it on mac, or parks it as a
+// transparent click-through overlay on windows (the window is never hidden
+// there — re-showing a hidden transparent frameless window both flashes and
+// loses all mouse input on windows).
 export const createPrewarmedOverlayWindow = (
   initialDisplay: Electron.Display,
   p5Content: string,

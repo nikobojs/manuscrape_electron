@@ -16,8 +16,8 @@
         console.log("p5 sketch loaded - init overlay");
         window?.initOverlay();
       });
-      window.electronAPI?.onSketchReset(() => {
-        window?.resetOverlay();
+      window.electronAPI?.onSketchReset((options) => {
+        window?.resetOverlay(options);
       });
     </script>
     <style type="text/css">

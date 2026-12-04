@@ -85,9 +85,9 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.removeAllListeners("mark-area-status");
     ipcRenderer.on("mark-area-status", callback);
   },
-  onSketchReset: (callback: () => void) => {
+  onSketchReset: (callback: SketchResetCallback) => {
     ipcRenderer.removeAllListeners("reset-sketch");
-    ipcRenderer.on("reset-sketch", () => callback());
+    ipcRenderer.on("reset-sketch", (_event, options) => callback(options));
   },
   onDeprecatedClientError: (callback: DeprecatedClientErrorCallback) => {
     ipcRenderer.removeAllListeners("client-is-deprecated");

@@ -1090,22 +1090,35 @@ export class ManuScrapeController {
     }
   }
 
-  // try to reset state by removing listeners and hiding overlay
-  // hides the pre-warmed window and resets its sketch so it is ready for the next hotkey press
+  // try to reset state by removing listeners and deactivating the overlay.
+  // mac: hides the pre-warmed window. windows: parks the still-shown window
+  // as a transparent click-through overlay — see the NOTE in
+  // openMarkAreaOverlay() for why hide() must never be used there. The
+  // resident renderer is kept alive either way, so the next open is as fast
+  // as the first (no reload required).
   public cancelOverlay() {
     if (this.overlayWindow && !this.overlayWindow.isDestroyed()) {
       globalShortcut.unregister("Esc");
       globalShortcut.unregister("Alt+C");
       ipcMain.removeAllListeners("area-marked");
       this.onMarkAreaDone();
-      if (this.overlayWindow.isVisible()) {
-        this.overlayWindow.hide();
+      if (isMac()) {
+        if (this.overlayWindow.isVisible()) {
+          this.overlayWindow.hide();
+        }
+        // restore mouse event handling for the next use (was set to true
+        // after area selection)
+        this.overlayWindow.setIgnoreMouseEvents(false);
+        // reset the resident sketch over IPC — keeps the pre-warmed renderer
+        // alive so the next open is as fast as the first (no reload required)
+        this.overlayWindow.webContents.send("reset-sketch", { idle: false });
+      } else {
+        // park the overlay: click-through mouse events plus a fully
+        // transparent canvas (idle sketch) keeps it invisible while the
+        // window itself stays shown
+        this.overlayWindow.setIgnoreMouseEvents(true);
+        this.overlayWindow.webContents.send("reset-sketch", { idle: true });
       }
-      // restore mouse event handling for the next use (was set to true after area selection)
-      this.overlayWindow.setIgnoreMouseEvents(false);
-      // reset the resident sketch over IPC — keeps the pre-warmed renderer
-      // alive so the next open is as fast as the first (no reload required)
-      this.overlayWindow.webContents.send("reset-sketch");
     }
   }
 
@@ -1275,12 +1288,10 @@ export class ManuScrapeController {
 
   // open markArea overlay. IPC listeners should have been added beforehand
   private async openMarkAreaOverlay() {
-    // guard: already showing (shouldn't happen in normal flow)
-    if (
-      this.overlayWindow &&
-      !this.overlayWindow.isDestroyed() &&
-      this.overlayWindow.isVisible()
-    ) {
+    // guard: already marking (shouldn't happen in normal flow). Window
+    // visibility must not be used here: on windows the overlay stays visible
+    // while parked (see cancelOverlay), so isMarkingArea is the source of truth
+    if (this.isMarkingArea) {
       return;
     }
 
@@ -1296,7 +1307,13 @@ export class ManuScrapeController {
     const activeDisplay = this.getActiveDisplay();
     const beginOpen = Date.now();
     if (!isMac()) {
-      // NOTE: never use setFullScreen() here. Fullscreen transitions toggle
+      // NOTE: never hide() + show() this window after the first open. Showing
+      // a transparent frameless window again after hide() both flashes and
+      // silently drops all mouse input on windows (reproducible on electron 42
+      // and 45). cancelOverlay() therefore parks it as a transparent
+      // click-through overlay, and this wake path only calls show() on the
+      // very first open, right after pre-warming.
+      // Also never use setFullScreen() here. Fullscreen transitions toggle
       // window styles and force a DWM recomposition, which is slow and
       // flickery on Windows — especially for transparent windows. A frameless
       // topmost window sized to the full display achieves the same coverage
@@ -1310,6 +1327,30 @@ export class ManuScrapeController {
       // the overlay cannot raise itself via focus (focusable: false) —
       // make sure it stays above the current foreground window
       this.overlayWindow!.setAlwaysOnTop(true);
+      if (!this.overlayWindow!.isVisible()) {
+        this.overlayWindow!.once("show", () => {
+          console.log(
+            "open overlay took",
+            Date.now() - beginOpen,
+            "ms - (pre-warmed)",
+          );
+        });
+        this.overlayWindow!.show();
+      } else {
+        console.log(
+          "open overlay took",
+          Date.now() - beginOpen,
+          "ms - (parked)",
+        );
+      }
+      // show() is non-activating for a focusable: false window — make sure
+      // the overlay is actually raised above the current foreground window
+      this.overlayWindow!.moveTop();
+      // stop passing mouse events through (parked by cancelOverlay) so the
+      // user can mark an area again
+      this.overlayWindow!.setIgnoreMouseEvents(false);
+      // wake the parked sketch: reset its state and draw the marking tint
+      this.overlayWindow!.webContents.send("reset-sketch", { idle: false });
     } else {
       this.overlayWindow!.setBounds({
         x: activeDisplay.bounds.x,
@@ -1321,19 +1362,14 @@ export class ManuScrapeController {
       this.overlayWindow!.setVisibleOnAllWorkspaces(true, {
         visibleOnFullScreen: true,
       });
-    }
-    this.overlayWindow!.once("show", () => {
-      console.log(
-        "open overlay took",
-        Date.now() - beginOpen,
-        "ms - (pre-warmed)",
-      );
-    });
-    this.overlayWindow!.show();
-    if (!isMac()) {
-      // show() is non-activating for a focusable: false window — make sure
-      // the overlay is actually raised above the current foreground window
-      this.overlayWindow!.moveTop();
+      this.overlayWindow!.once("show", () => {
+        console.log(
+          "open overlay took",
+          Date.now() - beginOpen,
+          "ms - (pre-warmed)",
+        );
+      });
+      this.overlayWindow!.show();
     }
 
     // start warming the second observation slot while the user is marking an area —
