@@ -172,11 +172,8 @@ window.initOverlay = () => {
   }
 };
 
-// resets sketch state so the overlay is ready for the next screenshot
-// without requiring a renderer reload. options.idle additionally parks the
-// sketch with a fully transparent canvas — used on windows, where the
-// overlay window is never hidden but parked click-through instead
-// (see cancelOverlay in app/controller.ts)
+// resets sketch state without a renderer reload. options.idle parks the
+// sketch fully transparent — windows parks the overlay instead of hiding it
 window.resetOverlay = (options) => {
   overlayIdle = !!(options && options.idle);
   area = [0, 0, 0, 0];

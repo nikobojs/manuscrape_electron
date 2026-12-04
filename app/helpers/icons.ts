@@ -93,12 +93,8 @@ export const trayIcon = loadImage(
   ),
 );
 
-// "Loading" variant of the tray icon: the loading badge (Pico-icon glyph
-// drawn in #1E88E5 — see assets/icons/loading-badge.svg) composited onto
-// the bottom-right corner of the normal tray icon. Shown while the app is
-// initializing, scanning for adb devices or processing a screenshot; see
-// setTrayLoading() in the controller. If the base tray icon ever changes,
-// regenerate the composited files the same way.
+// "Loading" tray icon: the badge from assets/icons/loading-badge.svg
+// composited onto the normal tray icon (regenerate if the base icon changes)
 export const trayLoadingIcon = loadImage(
   path.join(
     __dirname,

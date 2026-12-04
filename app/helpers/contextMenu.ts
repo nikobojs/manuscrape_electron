@@ -320,32 +320,26 @@ export function generateMenuItems(
         type: "separator",
       }),
     );
-    // only add tooltip about auto refresh feature if not linux
-    if (process.platform !== "linux") {
-      const msg =
-        process.platform === "win32"
-          ? "- reopen tray menu"
-          : "Close and reopen this menu to refresh.";
-      phoneSubmenuItems.push(
-        new MenuItem({
-          label: "New phone connected?",
-          sublabel: msg,
-          enabled: false,
-        }),
-      );
-    } else if (process.platform === "linux") {
-      // show manual refresh list link if on linux
-      phoneSubmenuItems.push(
-        new MenuItem({
-          label: "Refresh list",
-          click: async () => {
-            await controller.scanAdbDevices();
-            controller.refreshContextMenu();
-          },
-          enabled: true,
-        }),
-      );
-    }
+    // manual refresh on every platform — the only thing that runs adb, so
+    // any firewall prompt happens right after the user asked to use a device
+    phoneSubmenuItems.push(
+      new MenuItem({
+        label: "Refresh list",
+        click: async () => {
+          await controller.scanAdbDevices();
+          controller.refreshContextMenu();
+        },
+        enabled: true,
+      }),
+    );
+    // explain the side effect of the refresh above: the scan happens while
+    // the menu is closed, so the updated list shows on the next menu open
+    phoneSubmenuItems.push(
+      new MenuItem({
+        label: "Menu closes while scanning",
+        enabled: false,
+      }),
+    );
     phoneSubmenuItems.push(
       new MenuItem({
         type: "separator",

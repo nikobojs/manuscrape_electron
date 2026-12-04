@@ -133,9 +133,8 @@ declare global {
   type HostValueCallback = (event: IpcRendererEvent, ...args: any[]) => void;
   type VersionCallback = (version: string) => void;
   type DeprecatedClientErrorCallback = () => void;
-  // idle: park the sketch with a fully transparent canvas — used on windows
-  // where the overlay window is never hidden (see cancelOverlay in the
-  // main process)
+  // idle: park the sketch with a fully transparent canvas (windows — the
+  // overlay window is never hidden; see cancelOverlay)
   type SketchResetCallback = (options: { idle: boolean }) => void;
   type ImageUploadedCallback = (
     event: IpcRendererEvent,
