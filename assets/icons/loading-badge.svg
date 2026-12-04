@@ -1,0 +1,11 @@
+<!-- Loading badge for the tray icon (loading glyph from Pico-icon by Picon
+     Contributors, OFL — https://github.com/yne/picon/blob/master/OFL.txt).
+     Drawn in #1E88E5, one shade darker than the overlay spinner blue
+     (#2196F3). This file is the vector source for the pre-composited tray
+     icon variants (assets/tray_20px_srgb_loading.png,
+     tray_20px_srgb_loading@2x.png and tray_small_loading.png) — rasterize
+     it and composite it onto the bottom-right corner of the matching base
+     tray icon to regenerate them. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 8 8">
+  <path fill="#1E88E5" d="M2 6v1h4V6L4 4M1 8V6l2-2l-2-2V0h6v2L5 4l2 2v2"/>
+</svg>

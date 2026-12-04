@@ -27,7 +27,12 @@ import {
   createNuxtAppWindow,
   createChooseServerWindow,
 } from "./helpers/browserWindows";
-import { trayIcon, successIcon, errorIcon } from "./helpers/icons";
+import {
+  trayIcon,
+  trayLoadingIcon,
+  successIcon,
+  errorIcon,
+} from "./helpers/icons";
 import {
   fetchUser,
   logout,
@@ -78,6 +83,9 @@ import {
 
 export class ManuScrapeController {
   public isMarkingArea: boolean;
+  // reference count of in-flight operations that show the loading tray icon
+  // (app init, adb scan, screenshot processing) — see setTrayLoading()
+  private trayLoadingCount: number;
   public allDisplays: Array<Electron.Display>;
   public activeProjectId: number | undefined;
   public activeObservationId: number | undefined;
@@ -143,6 +151,7 @@ export class ManuScrapeController {
 
     this.activeDisplayIndex = 0;
     this.isMarkingArea = false;
+    this.trayLoadingCount = 0;
     this.cancelOperation = false;
     this.hostPath = path.join(app.getPath("userData"), "host.txt.enc");
     this.projectPath = path.join(app.getPath("userData"), "project.txt.enc");
@@ -247,16 +256,8 @@ export class ManuScrapeController {
       // add open menu event listeners
       // NOTE: these are ignored on linux, at least GNOME/Wayland (2026-07-30)
       if (process.platform !== "linux") {
-        this.tray.on("click", async () => {
-          await this.scanAdbDevices();
-          this.refreshContextMenu();
-          this.tray?.popUpContextMenu(this.contextMenu);
-        });
-        this.tray.on("right-click", async () => {
-          await this.scanAdbDevices();
-          this.refreshContextMenu();
-          this.tray?.popUpContextMenu(this.contextMenu);
-        });
+        this.tray.on("click", () => this.openMenu());
+        this.tray.on("right-click", () => this.openMenu());
       }
 
       // make sure p5 is loaded
@@ -325,6 +326,62 @@ export class ManuScrapeController {
     this.draftsWarmWindow = createWarmNuxtWindow(`${this.apiHost}/?electron=1`);
   }
 
+  // swap the tray icon to (or back from) its loading variant. Reference
+  // counted, because the states that show it can overlap (e.g. an adb scan
+  // while a screenshot is being processed). No-op when the tray is missing
+  // or the loading asset failed to load — the normal icon just stays.
+  // On linux, the tray menu is attached to the tray and opened by the OS on
+  // click — openMenu() and its busy check never run there — so the menu is
+  // detached while busy and re-attached when idle again.
+  private setTrayLoading(loading: boolean): void {
+    const previous = this.trayLoadingCount;
+    if (loading) {
+      this.trayLoadingCount++;
+    } else {
+      this.trayLoadingCount = Math.max(0, this.trayLoadingCount - 1);
+    }
+    const becameBusy = previous === 0 && this.trayLoadingCount > 0;
+    const becameIdle = previous > 0 && this.trayLoadingCount === 0;
+    if (!becameBusy && !becameIdle) {
+      return; // no transition (unbalanced false with nothing loading)
+    }
+    if (!this.tray) {
+      return;
+    }
+    if (!trayLoadingIcon.isEmpty()) {
+      this.tray.setImage(becameBusy ? trayLoadingIcon : trayIcon);
+    }
+    if (process.platform === "linux") {
+      if (becameBusy) {
+        this.tray.setContextMenu(null);
+      } else if (this.contextMenu) {
+        this.tray.setContextMenu(this.contextMenu);
+      }
+    }
+  }
+
+  // scan for adb devices, then pop up the tray context menu. Skipped
+  // entirely while the loading badge is on (app init, an adb scan or
+  // screenshot processing in flight) — the app is busy and the menu should
+  // stay closed. The badge state is re-checked after the scan, because the
+  // app can become busy while the scan is running (e.g. a screenshot flow
+  // started via hotkey and is now waiting on the project-field dialog).
+  // NOTE: the busy check must run before scanAdbDevices(), which turns the
+  // badge on itself and would otherwise keep the menu closed forever.
+  // Not used on linux, where the menu is attached to the tray and opened
+  // by the OS instead (see refreshContextMenu).
+  private async openMenu(): Promise<void> {
+    if (this.trayLoadingCount > 0) {
+      return;
+    }
+    await this.scanAdbDevices();
+    if (this.trayLoadingCount > 0) {
+      return;
+    }
+    this.refreshContextMenu();
+    this.tray?.popUpContextMenu(this.contextMenu);
+  }
+
   // open context menu
   public async scanAdbDevices(): Promise<void> {
     if (this.deviceScanInProgress) {
@@ -334,6 +391,7 @@ export class ManuScrapeController {
 
     console.log("scanning for adb devices..");
     this.deviceScanInProgress = true;
+    this.setTrayLoading(true);
     try {
       await this.refreshConnectedDevices();
     } catch (error) {
@@ -343,6 +401,7 @@ export class ManuScrapeController {
       );
     } finally {
       this.deviceScanInProgress = false;
+      this.setTrayLoading(false);
     }
   }
 
@@ -528,6 +587,9 @@ export class ManuScrapeController {
       // call the cleanup and refresh context function
       this.onMarkAreaDone();
 
+      // show the loading badge while the scrollshot is recorded and stitched
+      this.setTrayLoading(true);
+
       try {
         const apiHost = this.requireApiHost();
         const activeProjectId = this.requireActiveProjectId();
@@ -588,6 +650,7 @@ export class ManuScrapeController {
       } catch (e: any) {
         this.handleScreenshotError(e);
       } finally {
+        this.setTrayLoading(false);
         this.wrapUpScreenshot(filePath);
       }
     };
@@ -675,6 +738,9 @@ export class ManuScrapeController {
       // call the cleanup and refresh context function
       this.onMarkAreaDone();
 
+      // show the loading badge while the screenshot is captured and saved
+      this.setTrayLoading(true);
+
       try {
         const apiHost = this.requireApiHost();
         const activeProjectId = this.requireActiveProjectId();
@@ -734,6 +800,7 @@ export class ManuScrapeController {
         console.log(e);
         this.handleScreenshotError(e);
       } finally {
+        this.setTrayLoading(false);
         if (filePath) {
           this.wrapUpScreenshot(filePath);
         }
@@ -997,6 +1064,10 @@ export class ManuScrapeController {
   // function that tries to authorize using the saved host and the auth cookie
   // that chromium persists in its cookie jar
   private async init() {
+    // show the loading badge while restoring the session (settings, host,
+    // sign-in, pre-warm) — the tray is already created at this point
+    this.setTrayLoading(true);
+
     // load persisted settings (async since electron 45 — see constructor)
     this.settings = await initializeSettings(this.settingsPath);
 
@@ -1088,6 +1159,7 @@ export class ManuScrapeController {
       }
 
       // tray and auth state are fully set up
+      this.setTrayLoading(false);
       this.onReady?.();
     }
   }
@@ -1931,8 +2003,11 @@ export class ManuScrapeController {
     // On macOS and Windows, attaching the menu makes the OS open the stale
     // menu before our asynchronous ADB refresh completes. Those platforms
     // receive the freshly generated menu via popUpContextMenu() in openMenu().
-    // Linux does not support that explicit tray popup API, so keep it attached.
-    if (process.platform === "linux") {
+    // Linux does not support that explicit tray popup API, so keep it
+    // attached — but never while the loading badge is on: the OS opens the
+    // attached menu without going through openMenu(), and setTrayLoading()
+    // keeps it detached until the app is idle again.
+    if (process.platform === "linux" && this.trayLoadingCount === 0) {
       this.tray.setContextMenu(this.contextMenu);
     }
     console.debug("[refreshContextMenu] tray menu updated");
