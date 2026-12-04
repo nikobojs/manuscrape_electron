@@ -114,12 +114,12 @@ export function createTrayWindow(): BrowserWindow {
   return trayWindow;
 }
 
-// Creates a hidden overlay window pre-loaded with markArea.html.
-// p5 is injected once on ready-to-show. The controller displays it in
-// openMarkAreaOverlay(); cancelOverlay() hides it on mac, or parks it as a
-// transparent click-through overlay on windows (the window is never hidden
-// there — re-showing a hidden transparent frameless window both flashes and
-// loses all mouse input on windows).
+// Creates the overlay window pre-loaded with markArea.html.
+// p5 is injected once on ready-to-show. On mac the window is created hidden
+// and shown/hidden by openMarkAreaOverlay()/cancelOverlay(). On windows it is
+// shown right away in a parked state (fully transparent + click-through) and
+// never hidden or re-shown — showing a hidden transparent frameless window
+// both flashes (OS fade animation) and loses all mouse input on windows.
 export const createPrewarmedOverlayWindow = (
   initialDisplay: Electron.Display,
   p5Content: string,
@@ -159,6 +159,14 @@ export const createPrewarmedOverlayWindow = (
     win.setMenu(null);
     win.setAlwaysOnTop(true, "screen-saver");
     win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  } else {
+    // windows: the overlay is never hidden (re-showing a hidden transparent
+    // frameless window both flashes and loses all mouse input) and show() is
+    // never called at screenshot time either — the OS plays a fade animation
+    // on show(), so the window is shown right here while parked (fully
+    // transparent + click-through, invisible to the user) and woken in place
+    // by openMarkAreaOverlay() from then on
+    win.setIgnoreMouseEvents(true);
   }
 
   win.loadFile("windows/markArea.html");
@@ -167,6 +175,17 @@ export const createPrewarmedOverlayWindow = (
   win.on("ready-to-show", () => {
     win.webContents.send("inject-p5-script", p5Content);
     win.webContents.send("inject-p5-sketch", p5SketchContent);
+    if (!isMac() && !win.isVisible()) {
+      // park the fresh sketch before its first frame is drawn (the tint
+      // must never flash at startup), then show the parked window so the
+      // fade animation plays here instead of at screenshot time.
+      // Skipped when the window is already visible: that means
+      // openMarkAreaOverlay() won a race against pre-warming and showed it
+      // while still loading — parking now would hide the tint under the
+      // user's feet
+      win.webContents.send("reset-sketch", { idle: true });
+      win.show();
+    }
   });
 
   return win;

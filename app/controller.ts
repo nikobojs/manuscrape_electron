@@ -285,7 +285,9 @@ export class ManuScrapeController {
     return this.p5SketchCache;
   }
 
-  // create hidden overlay window so the renderer process is alive before the hotkey fires
+  // create the overlay window ahead of time so the renderer process is alive
+  // before the hotkey fires — hidden on mac, shown-parked on windows (see
+  // createPrewarmedOverlayWindow)
   private preWarmOverlay(): void {
     if (this.overlayWindow && !this.overlayWindow.isDestroyed()) return;
     this.overlayWindow = createPrewarmedOverlayWindow(
@@ -1307,27 +1309,44 @@ export class ManuScrapeController {
     const activeDisplay = this.getActiveDisplay();
     const beginOpen = Date.now();
     if (!isMac()) {
-      // NOTE: never hide() + show() this window after the first open. Showing
-      // a transparent frameless window again after hide() both flashes and
-      // silently drops all mouse input on windows (reproducible on electron 42
-      // and 45). cancelOverlay() therefore parks it as a transparent
-      // click-through overlay, and this wake path only calls show() on the
-      // very first open, right after pre-warming.
+      // NOTE: this window is never hidden or re-shown on windows. Showing a
+      // transparent frameless window again after hide() both flashes (OS fade
+      // animation) and silently drops all mouse input (reproducible on
+      // electron 42 and 45), so the pre-warmed window is shown once in a
+      // parked state right after login (see createPrewarmedOverlayWindow)
+      // and this wake path just activates it in place.
       // Also never use setFullScreen() here. Fullscreen transitions toggle
       // window styles and force a DWM recomposition, which is slow and
       // flickery on Windows — especially for transparent windows. A frameless
       // topmost window sized to the full display achieves the same coverage
       // (taskbar included) without any style transition.
-      this.overlayWindow!.setBounds({
-        x: activeDisplay.bounds.x,
-        y: activeDisplay.bounds.y,
-        width: activeDisplay.bounds.width,
-        height: activeDisplay.bounds.height,
-      });
+      //
+      // Skip redundant windowing calls: every setBounds/setAlwaysOnTop is a
+      // SetWindowPos that can force a DWM recomposition of the full-screen
+      // transparent window, which is felt as lag when waking the overlay.
+      const bounds = this.overlayWindow!.getBounds();
+      if (
+        bounds.x !== activeDisplay.bounds.x ||
+        bounds.y !== activeDisplay.bounds.y ||
+        bounds.width !== activeDisplay.bounds.width ||
+        bounds.height !== activeDisplay.bounds.height
+      ) {
+        this.overlayWindow!.setBounds({
+          x: activeDisplay.bounds.x,
+          y: activeDisplay.bounds.y,
+          width: activeDisplay.bounds.width,
+          height: activeDisplay.bounds.height,
+        });
+      }
       // the overlay cannot raise itself via focus (focusable: false) —
       // make sure it stays above the current foreground window
-      this.overlayWindow!.setAlwaysOnTop(true);
+      if (!this.overlayWindow!.isAlwaysOnTop()) {
+        this.overlayWindow!.setAlwaysOnTop(true);
+      }
       if (!this.overlayWindow!.isVisible()) {
+        // safety net: the window should always be visible here (it is shown
+        // while parked at pre-warm time), but if it is not — e.g. after an
+        // unexpected hide — the first-show rules apply (see NOTE above)
         this.overlayWindow!.once("show", () => {
           console.log(
             "open overlay took",
@@ -1343,8 +1362,8 @@ export class ManuScrapeController {
           "ms - (parked)",
         );
       }
-      // show() is non-activating for a focusable: false window — make sure
-      // the overlay is actually raised above the current foreground window
+      // re-assert z-order within the topmost band — other always-on-top
+      // windows may have been raised above the parked overlay
       this.overlayWindow!.moveTop();
       // stop passing mouse events through (parked by cancelOverlay) so the
       // user can mark an area again
