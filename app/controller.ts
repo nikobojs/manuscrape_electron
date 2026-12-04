@@ -2211,12 +2211,36 @@ export class ManuScrapeController {
     });
   }
 
+  // check that a cached serial is still connected and ready — the device
+  // list is never auto-scanned, so menu entries can go stale
+  private async isDeviceReady(
+    adbPath: string,
+    serial: string,
+  ): Promise<boolean> {
+    const state = await this.readDeviceProperty(adbPath, serial, ["get-state"]);
+    return state === "device";
+  }
+
   // ==========================================
   // START SCRCPY FOR A SPECIFIC DEVICE
   // ==========================================
-  public startScrcpy(deviceSerial: string): void {
+  public async startScrcpy(deviceSerial: string): Promise<void> {
     try {
       const runtime = getScrcpyRuntimePaths();
+
+      // verify the device is still connected before launching — the menu
+      // list can be stale, and a dead serial would fail silently
+      if (!(await this.isDeviceReady(runtime.adb, deviceSerial))) {
+        new Notification({
+          title: "ManuScrape",
+          body: "The device is no longer connected.",
+          icon: errorIcon,
+        }).show();
+        // rescan + rebuild so the stale entry disappears from the menu
+        await this.scanAdbDevices();
+        this.refreshContextMenu();
+        return;
+      }
 
       console.log(`Starting scrcpy for device: ${deviceSerial}`);
 
@@ -2264,10 +2288,17 @@ export class ManuScrapeController {
 
       child.on("exit", (code: number) => {
         if (code) {
-          // TODO: report error
           console.error(
             "There was an error opening the android mirror window (scrcpy error)",
           );
+          new Notification({
+            title: "ManuScrape",
+            body: "The device mirror stopped unexpectedly.",
+            icon: errorIcon,
+          }).show();
+          // the device may have been unplugged mid-mirror — rescan so the
+          // menu reflects the real device state
+          void this.scanAdbDevices().then(() => this.refreshContextMenu());
         } else {
           console.log("scrpy exit code ok");
         }
