@@ -72,7 +72,7 @@ import {
   validateSettings,
 } from "./helpers/settings";
 import fs from "fs";
-import { isMac } from "./helpers/os";
+import { isMac, isLinux, isWindows } from "./helpers/os";
 import { execFile, spawn } from "child_process";
 import {
   getScrcpyRuntimePaths,
@@ -114,6 +114,9 @@ export class ManuScrapeController {
   private settingsPath: string;
   private user: IUser | undefined;
   private contextMenu: Menu | undefined;
+  // tiny placeholder menu shown on linux while the loading badge is on —
+  // see setTrayLoading()
+  private busyTrayMenu: Menu;
   private useEncryption: boolean;
   private cancelOperation: boolean;
   private settings: ISettings;
@@ -240,6 +243,9 @@ export class ManuScrapeController {
 
     // Save tray window reference immediately to prevent garbage collection
     this.trayWindow = trayWindow;
+    this.busyTrayMenu = Menu.buildFromTemplate([
+      { label: "Working…", enabled: false },
+    ]);
 
     // Load tray window AFTER setting up event listeners to avoid race condition
     trayWindow.loadFile("windows/tray.html");
@@ -351,9 +357,16 @@ export class ManuScrapeController {
     if (!trayLoadingIcon.isEmpty()) {
       this.tray.setImage(becameBusy ? trayLoadingIcon : trayIcon);
     }
-    if (process.platform === "linux") {
+    if (isLinux()) {
+      // linux opens the attached tray menu natively on click — openMenu()
+      // and its busy check never run there — so the menu must be kept
+      // closed while busy. NOTE: never detach with setContextMenu(null) —
+      // re-attaching afterwards does not reliably restore the menu on
+      // linux app indicators. Swap in a placeholder menu instead; plain
+      // setContextMenu swaps are the documented way to update tray menus
+      // there and refreshContextMenu already relies on them.
       if (becameBusy) {
-        this.tray.setContextMenu(null);
+        this.tray.setContextMenu(this.busyTrayMenu);
       } else if (this.contextMenu) {
         this.tray.setContextMenu(this.contextMenu);
       }
@@ -369,7 +382,8 @@ export class ManuScrapeController {
   // NOTE: the busy check must run before scanAdbDevices(), which turns the
   // badge on itself and would otherwise keep the menu closed forever.
   // Not used on linux, where the menu is attached to the tray and opened
-  // by the OS instead (see refreshContextMenu).
+  // by the OS instead — setTrayLoading() swaps in a disabled placeholder
+  // menu there while the app is busy (see refreshContextMenu).
   private async openMenu(): Promise<void> {
     if (this.trayLoadingCount > 0) {
       return;
@@ -1165,8 +1179,8 @@ export class ManuScrapeController {
   }
 
   // try to reset state by removing listeners and deactivating the overlay.
-  // mac: hides the pre-warmed window. windows: parks the still-shown window
-  // as a transparent click-through overlay — see the NOTE in
+  // mac + linux: hides the pre-warmed window. windows: parks the still-shown
+  // window as a transparent click-through overlay — see the NOTE in
   // openMarkAreaOverlay() for why hide() must never be used there. The
   // resident renderer is kept alive either way, so the next open is as fast
   // as the first (no reload required).
@@ -1176,7 +1190,17 @@ export class ManuScrapeController {
       globalShortcut.unregister("Alt+C");
       ipcMain.removeAllListeners("area-marked");
       this.onMarkAreaDone();
-      if (isMac()) {
+      if (isWindows()) {
+        // park the overlay: click-through mouse events plus a fully
+        // transparent canvas (idle sketch) keeps it invisible while the
+        // window itself stays shown
+        this.overlayWindow.setIgnoreMouseEvents(true);
+        this.overlayWindow.webContents.send("reset-sketch", { idle: true });
+      } else {
+        // mac + linux: hide the window. Linux keeps this separate from the
+        // mac branch so it can branch per desktop environment later —
+        // parking cannot be used there, setIgnoreMouseEvents does not
+        // reliably make a window click-through on linux (electron 43+)
         if (this.overlayWindow.isVisible()) {
           this.overlayWindow.hide();
         }
@@ -1186,12 +1210,6 @@ export class ManuScrapeController {
         // reset the resident sketch over IPC — keeps the pre-warmed renderer
         // alive so the next open is as fast as the first (no reload required)
         this.overlayWindow.webContents.send("reset-sketch", { idle: false });
-      } else {
-        // park the overlay: click-through mouse events plus a fully
-        // transparent canvas (idle sketch) keeps it invisible while the
-        // window itself stays shown
-        this.overlayWindow.setIgnoreMouseEvents(true);
-        this.overlayWindow.webContents.send("reset-sketch", { idle: true });
       }
     }
   }
@@ -1380,7 +1398,7 @@ export class ManuScrapeController {
     // The pre-warmed window may have stale bounds if the user switched monitors.
     const activeDisplay = this.getActiveDisplay();
     const beginOpen = Date.now();
-    if (!isMac()) {
+    if (isWindows()) {
       // NOTE: this window is never hidden or re-shown on windows. Showing a
       // transparent frameless window again after hide() both flashes (OS fade
       // animation) and silently drops all mouse input (reproducible on
@@ -1442,6 +1460,29 @@ export class ManuScrapeController {
       this.overlayWindow!.setIgnoreMouseEvents(false);
       // wake the parked sketch: reset its state and draw the marking tint
       this.overlayWindow!.webContents.send("reset-sketch", { idle: false });
+    } else if (isLinux()) {
+      // linux: classic show/hide lifecycle, like mac — parking is not an
+      // option here because setIgnoreMouseEvents does not reliably make a
+      // window click-through on linux (electron 43+, see
+      // electron#51769/#51808/#52456). Kept as a separate branch so it can
+      // split per desktop environment (e.g. gnome/kde) later.
+      this.overlayWindow!.setBounds({
+        x: activeDisplay.bounds.x,
+        y: activeDisplay.bounds.y,
+        width: activeDisplay.bounds.width,
+        height: activeDisplay.bounds.height,
+      });
+      this.overlayWindow!.setAlwaysOnTop(true);
+      this.overlayWindow!.once("show", () => {
+        console.log(
+          "open overlay took",
+          Date.now() - beginOpen,
+          "ms - (pre-warmed)",
+        );
+      });
+      this.overlayWindow!.show();
+      // raise above other windows without stealing focus (focusable: false)
+      this.overlayWindow!.moveTop();
     } else {
       this.overlayWindow!.setBounds({
         x: activeDisplay.bounds.x,
@@ -2005,9 +2046,11 @@ export class ManuScrapeController {
     // receive the freshly generated menu via popUpContextMenu() in openMenu().
     // Linux does not support that explicit tray popup API, so keep it
     // attached — but never while the loading badge is on: the OS opens the
-    // attached menu without going through openMenu(), and setTrayLoading()
-    // keeps it detached until the app is idle again.
-    if (process.platform === "linux" && this.trayLoadingCount === 0) {
+    // attached menu without going through openMenu(), so setTrayLoading()
+    // keeps a disabled placeholder menu attached until the app is idle
+    // again (never detach — re-attaching after null does not work reliably
+    // on linux app indicators).
+    if (isLinux() && this.trayLoadingCount === 0) {
       this.tray.setContextMenu(this.contextMenu);
     }
     console.debug("[refreshContextMenu] tray menu updated");

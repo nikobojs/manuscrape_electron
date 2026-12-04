@@ -10,7 +10,7 @@ import path from "path";
 import { defaultSettings } from "./settings";
 import { getMainIconPathBasedOnOS } from "./icons";
 import fs from "fs";
-import { isMac } from "./os";
+import { isMac, isWindows } from "./os";
 
 // clamp a requested content size so the window fits the primary display's
 // work area (leave room for the window title bar and a small margin)
@@ -116,10 +116,13 @@ export function createTrayWindow(): BrowserWindow {
 
 // Creates the overlay window pre-loaded with markArea.html.
 // p5 is injected once on ready-to-show. On mac the window is created hidden
-// and shown/hidden by openMarkAreaOverlay()/cancelOverlay(). On windows it is
-// shown right away in a parked state (fully transparent + click-through) and
-// never hidden or re-shown — showing a hidden transparent frameless window
-// both flashes (OS fade animation) and loses all mouse input on windows.
+// and shown/hidden by openMarkAreaOverlay()/cancelOverlay(). Linux uses the
+// same hide/show lifecycle — setIgnoreMouseEvents is unreliable on linux in
+// electron 43+ (see #51769/#51808/#52456), so the parked approach cannot be
+// used there. On windows it is shown right away in a parked state (fully
+// transparent + click-through) and never hidden or re-shown — showing a
+// hidden transparent frameless window both flashes (OS fade animation) and
+// loses all mouse input on windows.
 export const createPrewarmedOverlayWindow = (
   initialDisplay: Electron.Display,
   p5Content: string,
@@ -159,7 +162,7 @@ export const createPrewarmedOverlayWindow = (
     win.setMenu(null);
     win.setAlwaysOnTop(true, "screen-saver");
     win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-  } else {
+  } else if (isWindows()) {
     // windows: the overlay is never hidden (re-showing a hidden transparent
     // frameless window both flashes and loses all mouse input) and show() is
     // never called at screenshot time either — the OS plays a fade animation
@@ -168,6 +171,9 @@ export const createPrewarmedOverlayWindow = (
     // by openMarkAreaOverlay() from then on
     win.setIgnoreMouseEvents(true);
   }
+  // linux: created hidden, shown/hidden at screenshot time like on mac —
+  // parking is not an option there, setIgnoreMouseEvents does not reliably
+  // make a window click-through on linux (electron 43+)
 
   win.loadFile("windows/markArea.html");
 
@@ -175,7 +181,7 @@ export const createPrewarmedOverlayWindow = (
   win.on("ready-to-show", () => {
     win.webContents.send("inject-p5-script", p5Content);
     win.webContents.send("inject-p5-sketch", p5SketchContent);
-    if (!isMac() && !win.isVisible()) {
+    if (isWindows() && !win.isVisible()) {
       // park the fresh sketch before its first frame is drawn (the tint
       // must never flash at startup), then show the parked window so the
       // fade animation plays here instead of at screenshot time.
