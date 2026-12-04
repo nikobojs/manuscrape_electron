@@ -128,6 +128,9 @@ export class ManuScrapeController {
   >;
   private deviceScanInProgress: boolean;
   private authResetInProgress: boolean;
+  // crash-triggered overlay recreations this session (cap: maxOverlayRestarts)
+  private overlayRestartCount: number;
+  private readonly maxOverlayRestarts: number;
 
   constructor(
     trayWindow: BrowserWindow,
@@ -171,6 +174,8 @@ export class ManuScrapeController {
     this.deviceIdentityCache = new Map();
     this.deviceScanInProgress = false;
     this.authResetInProgress = false;
+    this.overlayRestartCount = 0;
+    this.maxOverlayRestarts = 3;
 
     // define p5 file cache
     this.p5Cache = null;
@@ -301,6 +306,62 @@ export class ManuScrapeController {
       this.getP5Script(),
       this.getP5Sketch(),
     );
+    // replace the window if its renderer dies (see handleOverlayRendererGone)
+    const contents = this.overlayWindow.webContents;
+    contents.once("render-process-gone", (_event, details) =>
+      this.handleOverlayRendererGone(contents, details),
+    );
+  }
+
+  // recreate the overlay window when its renderer dies
+  private handleOverlayRendererGone(
+    contents: Electron.WebContents,
+    details: Electron.RenderProcessGoneDetails,
+  ): void {
+    // ignore deliberate teardown and stale events
+    if (
+      details.reason === "clean-exit" ||
+      this.authResetInProgress ||
+      !this.overlayWindow ||
+      this.overlayWindow.isDestroyed() ||
+      contents !== this.overlayWindow.webContents
+    ) {
+      return;
+    }
+
+    console.error(
+      "Overlay renderer crashed:",
+      details.reason,
+      `(exit code ${details.exitCode})`,
+    );
+
+    // reset marking state so the next hotkey is not blocked
+    globalShortcut.unregister("Esc");
+    globalShortcut.unregister("Alt+C");
+    ipcMain.removeAllListeners("area-marked");
+    this.onMarkAreaDone();
+
+    // destroy the zombie window or it keeps swallowing clicks
+    this.overlayWindow.destroy();
+    this.overlayWindow = undefined;
+
+    if (this.overlayRestartCount < this.maxOverlayRestarts) {
+      this.overlayRestartCount++;
+      console.warn(
+        `Recreating overlay window (restart ${this.overlayRestartCount}/${this.maxOverlayRestarts})`,
+      );
+      this.preWarmOverlay();
+    } else {
+      console.error(
+        "Overlay renderer keeps crashing — not recreating automatically;" +
+          " the next screenshot attempt will try again",
+      );
+      new Notification({
+        title: "ManuScrape",
+        body: "The screenshot overlay crashed repeatedly. Please try again — if it keeps happening, restart the app.",
+        icon: errorIcon,
+      }).show();
+    }
   }
 
   // create hidden Nuxt window so the JS bundle is parsed before the observation ID is known
