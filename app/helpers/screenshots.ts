@@ -107,6 +107,33 @@ function getTempPath(): string {
   return fullPath;
 }
 
+// remove leftover scrollshot images from previous sessions: all captured
+// frames in the temp folder and joined results under userData
+export function cleanupScrollshotLeftovers(): void {
+  try {
+    fs.rmSync(path.join(app.getPath("temp"), "manuscrape"), {
+      recursive: true,
+      force: true,
+    });
+
+    // scrollshot result dirs are named after their creation timestamp and
+    // contain an "output" folder — nothing else in userData matches that
+    const userDataPath = app.getPath("userData");
+    for (const entry of fs.readdirSync(userDataPath)) {
+      const entryPath = path.join(userDataPath, entry);
+      if (
+        /^\d+$/.test(entry) &&
+        fs.existsSync(path.join(entryPath, "output"))
+      ) {
+        fs.rmSync(entryPath, { recursive: true, force: true });
+      }
+    }
+    console.info("user-data cleanup ok");
+  } catch (err) {
+    console.error("Failed to clean up leftover scrollshot files", err);
+  }
+}
+
 export async function saveScreenshot(
   filename: string,
   buffer: string | NodeJS.ArrayBufferView,
@@ -170,60 +197,71 @@ export async function captureScrollshot(
   globalShortcut.unregister("Alt+S");
   globalShortcut.register("Alt+S", () => (userIsDone = true));
 
-  // run loop until canceled/finished by user or maximum screenshots reached
-  while (totalScreenshots < maxScreenshots && !isCancelled()) {
-    if (isCancelled()) {
-      // TODO: cleanup files etc
-      throw new Error("Cancelled");
+  try {
+    // run loop until canceled/finished by user or maximum screenshots reached
+    while (totalScreenshots < maxScreenshots && !isCancelled()) {
+      if (isCancelled()) {
+        throw new Error("Cancelled");
+      }
+
+      // get time before screenshot is taken
+      // NOTE: this is used further down to determine how long to wait between each loop cycle
+      const beforeCapture = new Date().getTime();
+
+      // capture, decode and hash image
+      const { source, buffer } = await captureScreenshot(
+        area,
+        display,
+        displayIndex,
+      );
+      const data = jpeg.decode(buffer);
+      const imageHash = blockhashData(data, 128, 2);
+
+      // get the distance to the last image captured
+      let imageDiff;
+      if (lastImageHash) {
+        imageDiff = hammingDistance(imageHash, lastImageHash);
+      }
+
+      // get time after capture is done and measure how long it took
+      const afterCapture = new Date().getTime();
+      const captureTookMs = afterCapture - beforeCapture;
+
+      // calculate the delay to wait to keep a fixed delay between screenshots
+      const delay = Math.max(0, minimumCaptureDelay - captureTookMs);
+
+      // save the screenshot if it is the first one or differs enough from the last saved one
+      const isNewFrame =
+        !lastImageHash ||
+        (imageDiff !== undefined && imageDiff > hammeringDiffThreshold);
+
+      if (isNewFrame) {
+        repeatedScreenshots = 0;
+        lastSavePath = await saveScreenshot(source.name, buffer, dirname);
+        totalScreenshots++;
+      } else {
+        repeatedScreenshots++;
+      }
+
+      // update the last image captured hash to the new one
+      lastImageHash = imageHash;
+
+      // break after saving so the frame captured on the final cycle is not lost
+      if (userIsDone || repeatedScreenshots > maxRepeatedScreenshots) {
+        break;
+      }
+
+      // sleep the calculated delay to keep fixed delay between screenshots
+      await sleepAsync(delay);
     }
-
-    // get time before screenshot is taken
-    // NOTE: this is used further down to determine how long to wait between each loop cycle
-    const beforeCapture = new Date().getTime();
-
-    // capture, decode and hash image
-    const { source, buffer } = await captureScreenshot(
-      area,
-      display,
-      displayIndex,
-    );
-    const data = jpeg.decode(buffer);
-    const imageHash = blockhashData(data, 128, 2);
-
-    // get the distance to the last image captured
-    let imageDiff;
-    if (lastImageHash) {
-      imageDiff = hammingDistance(imageHash, lastImageHash);
-    }
-
-    // update the last image captured hash to the new one
-    lastImageHash = imageHash;
-
-    // get time after capture is done and measure how long it took
-    const afterCapture = new Date().getTime();
-    const captureTookMs = beforeCapture - afterCapture;
-
-    // calculate the delay to wait based on howLong
-    const delay = Math.max(0, captureTookMs + minimumCaptureDelay);
-
-    // decide what to do in different scenarios
-    if (userIsDone || repeatedScreenshots > maxRepeatedScreenshots) {
-      // is max screenshots are reached or user finished the scrollshots, break loop
-      break;
-    } else if (
-      !lastImageHash ||
-      (imageDiff && imageDiff > hammeringDiffThreshold)
-    ) {
-      // if first image or hammer distance is above threshold, save screenshot and update state
-      repeatedScreenshots = 0;
-      lastSavePath = await saveScreenshot(source.name, buffer, dirname);
-      totalScreenshots++;
-    } else {
-      repeatedScreenshots++;
-    }
-
-    // sleep the calculated delay to keep fixed delay between screenshots
-    await sleepAsync(delay);
+  } catch (err) {
+    // processScrollshot cleans the captured frames only after a successful
+    // capture, so remove them here if the capture loop exits with an error
+    fs.rmSync(path.join(getTempPath(), dirname), {
+      recursive: true,
+      force: true,
+    });
+    throw err;
   }
 
   return { dirname, lastSavePath, totalScreenshots };

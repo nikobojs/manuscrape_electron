@@ -10,6 +10,7 @@ if (!obtainedLock) {
 
 import { ManuScrapeController } from "./controller";
 import { ensurePythonAvail } from "./helpers/pythonBridge";
+import { cleanupScrollshotLeftovers } from "./helpers/screenshots";
 import { createTrayWindow } from "./helpers/browserWindows";
 import {
   parseSquirrelArgs,
@@ -81,6 +82,9 @@ app.whenReady().then(async () => {
   app.on("will-quit", () => {
     globalShortcut.unregisterAll();
   });
+
+  // remove scrollshot images left over from previous sessions
+  cleanupScrollshotLeftovers();
 
   // ensure compiled python executable is available
   // NOTE: this is required for both development and production environments
