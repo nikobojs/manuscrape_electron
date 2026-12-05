@@ -16,6 +16,7 @@ import {
   quickScreenshot,
   captureScrollshot,
   processScrollshot,
+  cleanupScrollshotFile,
 } from "./helpers/screenshots";
 import {
   createPrewarmedOverlayWindow,
@@ -738,9 +739,9 @@ export class ManuScrapeController {
   }
 
   private wrapUpScreenshot(filePath?: string) {
-    // remove temp file
+    // remove temp file and any scrollshot directories left around it
     if (filePath) {
-      fs.rmSync(filePath);
+      cleanupScrollshotFile(filePath);
     }
     this.cancelOperation = false;
     this.refreshShortcuts();

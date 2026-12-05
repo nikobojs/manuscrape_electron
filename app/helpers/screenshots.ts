@@ -114,6 +114,8 @@ export function cleanupScrollshotLeftovers(): void {
     fs.rmSync(path.join(app.getPath("temp"), "manuscrape"), {
       recursive: true,
       force: true,
+      maxRetries: 10,
+      retryDelay: 100,
     });
 
     // scrollshot result dirs are named after their creation timestamp and
@@ -125,7 +127,12 @@ export function cleanupScrollshotLeftovers(): void {
         /^\d+$/.test(entry) &&
         fs.existsSync(path.join(entryPath, "output"))
       ) {
-        fs.rmSync(entryPath, { recursive: true, force: true });
+        fs.rmSync(entryPath, {
+          recursive: true,
+          force: true,
+          maxRetries: 10,
+          retryDelay: 100,
+        });
       }
     }
     console.info("user-data cleanup ok");
@@ -260,11 +267,39 @@ export async function captureScrollshot(
     fs.rmSync(path.join(getTempPath(), dirname), {
       recursive: true,
       force: true,
+      maxRetries: 10,
+      retryDelay: 100,
     });
     throw err;
   }
 
   return { dirname, lastSavePath, totalScreenshots };
+}
+
+// remove a finished scrollshot's image and any directories left around it
+export function cleanupScrollshotFile(filePath: string): void {
+  fs.rmSync(filePath, { force: true, maxRetries: 10, retryDelay: 100 });
+
+  // walk up removing now-empty dirs, but only inside userData or the temp root
+  const roots = [app.getPath("userData"), app.getPath("temp")];
+  const root = roots.find((r) => filePath.startsWith(r + path.sep));
+  if (!root) {
+    return;
+  }
+
+  try {
+    let dir = path.dirname(filePath);
+    while (
+      dir !== root &&
+      fs.existsSync(dir) &&
+      fs.readdirSync(dir).length === 0
+    ) {
+      fs.rmSync(dir, { maxRetries: 10, retryDelay: 100 });
+      dir = path.dirname(dir);
+    }
+  } catch (err) {
+    console.error("Failed to clean up scrollshot directories", err);
+  }
 }
 
 export async function processScrollshot(
@@ -274,20 +309,29 @@ export async function processScrollshot(
   settings: ScrollshotSettings,
   isCancelled: () => boolean,
 ): Promise<string> {
-  const resultImageDir = path.join(app.getPath("userData"), dirname, "output");
-  const resultImagePath = path.join(resultImageDir, "result.png");
-
-  // create directory for the joined image
-  fs.mkdirSync(resultImageDir, { recursive: true });
-
   // if there are more than one screenshot, join the images and return path
   if (totalScreenshots > 1) {
+    const resultImageDir = path.join(
+      app.getPath("userData"),
+      dirname,
+      "output",
+    );
+    const resultImagePath = path.join(resultImageDir, "result.png");
     const screenshotsPath = path.join(getTempPath(), dirname);
 
     try {
+      // create directory for the joined image
+      fs.mkdirSync(resultImageDir, { recursive: true });
       await joinImagesVertically(screenshotsPath, resultImagePath, settings);
       return resultImagePath;
     } catch (err) {
+      // no result was produced, so remove the output dir as well
+      fs.rmSync(path.join(app.getPath("userData"), dirname), {
+        recursive: true,
+        force: true,
+        maxRetries: 10,
+        retryDelay: 100,
+      });
       new Notification({
         title: "Unable to process scrollshot :(",
         body: "Please scroll slowly either up or down",
@@ -297,7 +341,12 @@ export async function processScrollshot(
       // TODO: report error
     } finally {
       // remove all the single screenshots no matter if it went well joining them
-      fs.rmSync(screenshotsPath, { recursive: true });
+      fs.rmSync(screenshotsPath, {
+        recursive: true,
+        force: true,
+        maxRetries: 10,
+        retryDelay: 100,
+      });
     }
   }
   // else if there is only one image, return its path
